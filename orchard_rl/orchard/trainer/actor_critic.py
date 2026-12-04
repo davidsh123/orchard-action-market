@@ -598,11 +598,9 @@ class ActorCriticTrainerBase(TrainerBase):
 
         # Pick random element with probability determined by policy_epsilon
         if _random.random() < compute_schedule_value(self.policy_epsilon, t, self._total_steps):
-            legal = []
-            for i, p in enumerate(probs): 
-                if p > 0:
-                    legal.append(i)
-            return policy_index_to_action(_random.choice(legal)), actor_state, probs, legal_mask
+            legal = np.flatnonzero(legal_mask)
+            action_idx = int(_random.choice(legal))
+            return policy_index_to_action(action_idx), actor_state, probs, legal_mask
 
         action_idx = self._sample_action_index_from_probs(actor_id, probs)
         return policy_index_to_action(action_idx), actor_state, probs, legal_mask
