@@ -337,8 +337,8 @@ class ActorCriticTrainerBase(TrainerBase):
         self._entropy_accum += float(actor_metrics["entropy_mean"]) * sample_count
         self._entropy_count += sample_count
 
-    def _train_actor_batch(self, actor_net: PolicyNetwork) -> None:
-        actor_metrics = actor_net.train_batch()
+    def _train_actor_batch(self, actor_net: PolicyNetwork, epsilon: float) -> None:
+        actor_metrics = actor_net.train_batch(epsilon)
         self._accumulate_actor_metrics(actor_metrics)
 
     def _flush_deferred_actor_updates(self, t: int | None = None) -> None:
@@ -353,9 +353,10 @@ class ActorCriticTrainerBase(TrainerBase):
             actor_metrics = self._actor_bt.train_batch_batched(alpha=actor_lr)
             self._accumulate_actor_metrics(actor_metrics)
         else:
+            epsilon = compute_schedule_value(self.policy_epsilon, t, self._total_steps)
             for actor_net in self._actor_networks_list:
                 if actor_net.batch_states:
-                    self._train_actor_batch(actor_net)
+                    self._train_actor_batch(actor_net, epsilon)
         self._deferred_actor_t = None
         self._timer.stop()
 
@@ -378,7 +379,7 @@ class ActorCriticTrainerBase(TrainerBase):
             self._deferred_actor_t = t
             self._timer.stop()
             return
-        actor_metrics = actor_net.train_batch()
+        actor_metrics = actor_net.train_batch(compute_schedule_value(self.policy_epsilon, t, self._total_steps))
         self._timer.stop()
         self._accumulate_actor_metrics(actor_metrics)
 
@@ -1543,10 +1544,9 @@ class ActorCriticGpuTrainer(ActorCriticTrainerBase):
         # Sample random action with probability given by policy_epsilon
         if _random.random() < compute_schedule_value(self.policy_epsilon, t, self._total_steps):
             legal = []
-            for i, p in enumerate(probs_t): 
-                if p > 0:
-                    legal.append(i)
-            return policy_index_to_action(_random.choice(legal)), actor_state, probs_t, legal_mask
+            legal = np.flatnonzero(legal_mask)
+            action_idx = int(_random.choice(legal))
+            return policy_index_to_action(action_idx), actor_state, probs_t, legal_mask
 
         action_idx = self._sample_action_index_from_probs(actor_id, probs_t)
         return policy_index_to_action(action_idx), actor_state, probs_t, legal_mask

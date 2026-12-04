@@ -195,7 +195,7 @@ class PolicyNetwork(nn.Module):
         self.batch_advantages.append(float(advantage))
         self.batch_legal_masks.append(np.asarray(legal_mask, dtype=bool))
 
-    def train_batch(self) -> dict[str, float] | None:
+    def train_batch(self, epsilon: float) -> dict[str, float] | None:
         if not self.batch_states:
             return None
 
@@ -212,6 +212,14 @@ class PolicyNetwork(nn.Module):
         masked_logits = self._masked_logits(logits, legal_masks)
         log_probs = F.log_softmax(masked_logits, dim=1)
         probs = log_probs.exp()
+
+        if epsilon > 0.0:
+            mask = self._mask_tensor(legal_masks, batch_size=int(logits.shape[0])).to(device)
+            mask_f = mask.to(probs.dtype)
+            uniform = mask_f / mask_f.sum(dim=1, keepdim=True)
+            probs = (1.0 - epsilon) * probs + epsilon * uniform
+            log_probs = torch.where(mask, probs.clamp_min(1e-20).log(), torch.zeros_like(probs))
+
         action_log_probs = log_probs.gather(1, actions.unsqueeze(1)).squeeze(1)
         entropy = -(probs * log_probs).sum(dim=1)
         loss = -(advantages * action_log_probs).mean()
