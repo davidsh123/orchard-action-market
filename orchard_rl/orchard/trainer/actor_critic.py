@@ -353,7 +353,7 @@ class ActorCriticTrainerBase(TrainerBase):
             actor_metrics = self._actor_bt.train_batch_batched(alpha=actor_lr)
             self._accumulate_actor_metrics(actor_metrics)
         else:
-            epsilon = compute_schedule_value(self.policy_epsilon, t, self._total_steps)
+            epsilon = compute_schedule_value(self.policy_epsilon, actor_t, self._total_steps)
             for actor_net in self._actor_networks_list:
                 if actor_net.batch_states:
                     self._train_actor_batch(actor_net, epsilon)
@@ -696,17 +696,17 @@ class ActorCriticTrainerBase(TrainerBase):
                 pick_type=action.pick_type() if action.is_pick() else None,
             )
 
-            # Adjust rewards to include observer reports if we are using reporters
-            if self._reporters != []:
-                new_rewards = list(rewards)
-                new_rewards[state.actor] = sum(
-                        self._reporters[observer_id].get_report(state.actor, rewards[observer_id])
-                        for observer_id in range(self._n_agents)
-                    )
+            # # Adjust rewards to use observer reporting probabilities if we are using reporters
+            # if self._reporters != []:
+            #     new_rewards = list(rewards)
+            #     new_rewards[state.actor] = sum(
+            #             self._reporters[observer_id].get_report(state.actor, rewards[observer_id])
+            #             for observer_id in range(self._n_agents)
+            #         )
                 
                 
 
-                return after_state, tuple(new_rewards)
+            #     return after_state, tuple(new_rewards)
 
 
             return after_state, rewards
@@ -739,8 +739,18 @@ class ActorCriticTrainerBase(TrainerBase):
         
         # This method returns the Q-value for an inputted rewards and after value
         # need to implement if self._reporters != [] case
-        if self._reporters != []:
-            return float(rewards[actor_id]) + float(discount) * float(after_values[actor_id])
+        # if self._reporters != []:
+            
+            
+        #     reward_with_reports = sum(
+        #                 self._reporters[observer_id].get_report(actor_id, rewards[observer_id])
+        #                 for observer_id in range(self._n_agents)
+        #             )
+
+
+        #     return float(reward_with_reports) + float(discount) * float(after_values[actor_id])
+
+
 
         if self._comm_only_teammates:
             total = float(rewards[actor_id]) + float(discount) * float(after_values[actor_id])
@@ -886,6 +896,23 @@ class ActorCriticTrainerBase(TrainerBase):
             legal_mask,
             discount,
         )
+
+
+        if self._reporters != [] and state.pick_phase:
+
+            for a_idx in rewards_by_action.keys():
+                reward_with_reports = 0
+                for observer_id in range(self._n_agents):
+                    reward_with_reports += self._reporters[observer_id].get_report(actor_id, rewards_by_action[a_idx][observer_id])
+
+                    if a_idx == action_idx:
+                        self._reporters[observer_id].update(actor_id, rewards_by_action[a_idx][observer_id])
+
+                q_values[a_idx] = float(reward_with_reports) + float(discount) * float(after_values_by_action[a_idx][actor_id])
+                    
+
+
+
         selected_q_value = float(q_values[action_idx])
         self._dbg_best_val = selected_q_value
         baseline_value = float(np.dot(probs, q_values))
@@ -1496,8 +1523,8 @@ class ActorCriticGpuTrainer(ActorCriticTrainerBase):
         returns_t = rewards_t + float(discount) * after_values_t
 
         # return Q-values for the case where we are using reporters
-        if self._reporters != []:
-            return returns_t[:, actor_id]
+        # if self._reporters != []:
+        #     return returns_t[:, actor_id]
 
         if not self._following_states:
             if self._comm_only_teammates:
@@ -1575,6 +1602,28 @@ class ActorCriticGpuTrainer(ActorCriticTrainerBase):
             legal_mask,
             discount,
         )
+
+        if self._reporters != [] and state.pick_phase:
+            actor_after_values = after_values_t[:, actor_id].tolist()
+            new_q = []
+            for pos, a_idx in enumerate(legal_indices):
+                reward_with_reports = 0
+                for observer_id in range(self._n_agents):
+                    reward_with_reports += self._reporters[observer_id].get_report(
+                        actor_id, rewards_list[pos][observer_id]
+                    )
+
+                    if a_idx == action_idx:
+                        self._reporters[observer_id].update(
+                            actor_id, rewards_list[pos][observer_id]
+                        )
+
+                new_q.append(float(reward_with_reports) + float(discount) * actor_after_values[pos])
+
+            q_legal = torch.tensor(new_q, dtype=q_legal.dtype, device=q_legal.device)
+
+
+
         device = q_legal.device
         if isinstance(probs, torch.Tensor):
             probs_t = probs.to(device=device, dtype=q_legal.dtype)

@@ -77,6 +77,9 @@ class Reporter:
     
 
     def update(self, actor_id: int, perceived_reward: float):
+        if actor_id == self.agent_id:
+            return
+
         Uhat_j = self.expected_rewards[actor_id]
         mu_j = self.following_rates[actor_id]
 
@@ -112,50 +115,82 @@ class Reporter:
         """
         Project following rates for observer
         """
-        if sum(fr.values()) <= self.budget:
-            return fr
+        eps = self.epsilon
+        # shift so the floor is 0, clip below-floor entries
+        shifted = {k: max(v - eps, 0.0) for k, v in fr.items()}
+        effective_budget = self.budget - len(fr) * eps
 
-        # 1. Shift vector by subtracting the floor
-        shifted_fr = {k: v - self.epsilon for k, v in fr.items()}
-        
-        effective_budget = self.budget - (len(fr) * self.epsilon)
-        
-            
-        # 3. Apply standard euclidean projection on the shifted values
-        u = sorted(shifted_fr.values(), reverse=True)
-        cssv = 0.0  
-        theta = 0.0 
-        
+        if sum(shifted.values()) <= effective_budget:
+            return {k: v + eps for k, v in shifted.items()}
+
+        # Euclidean projection onto the simplex sum = effective_budget
+        u = sorted(shifted.values(), reverse=True)
+        cssv, theta = 0.0, 0.0
         for i, val in enumerate(u):
             cssv += val
             t = (cssv - effective_budget) / (i + 1)
-            
             if val > t:
                 theta = t
             else:
                 break
-                
-        # 4. Subtract the threshold, clip to 0, and add the floor back
-        for k, v in shifted_fr.items():
-            shifted_fr[k] = max(v - theta, 0.0) + self.epsilon
-        return shifted_fr
+
+        return {k: max(v - theta, 0.0) + eps for k, v in shifted.items()}
 
     # Main reporting method
     def get_report(self, actor_id: int, perceived_reward) -> float:
         # If observer is reporting to actor, return the observer's perceived_reward
         # If actor and reporter are the same agent, then return 0
         # Otherwise, return 0
-
-        if self._is_reporting(actor_id) and not actor_id == self.agent_id:
-            self.update(actor_id, perceived_reward)
+        if actor_id == self.agent_id or self._is_reporting(actor_id):
             return perceived_reward
+        # if self._is_reporting(actor_id) and not actor_id == self.agent_id:
+        #     self.update(actor_id, perceived_reward)
+        #     return perceived_reward
         return 0
     
 
-if __name__ == "__main__":
-    b = 10 
-    e = 1
-    r = Reporter(1, [], b, e)
-    print(r._project({1: 1.5, 2: 2, 3: 1000}))
+
+def solve_for_fr(U: list[float], p: list[float], epsilon: float, budget: float) -> list[float]:
+    # Solve for nu via bisection
+    small_nu = 1e-100
+    large_nu = 100
+
+
+
+    # limit for max number of loops
+    for _ in range(100):
+        mid_nu = (small_nu + large_nu) / 2
+        sum = 0
+        for j in range(len(U)):
+            if U[j] != 0 and p[j] != 0:
+                sum += max(epsilon, math.log((p[j]*U[j])/mid_nu)) 
+            else:
+                sum += epsilon
+            
+        if budget - 1e-2 <= sum <= budget + 1e-2:
+            break
+        elif sum > budget:
+            small_nu = mid_nu
+        elif sum < budget:
+            large_nu = mid_nu
+
+    optimal_rates = [max(epsilon, math.log((p[j]*U[j])/mid_nu))
+                     if U[j] != 0 and p[j] != 0 else epsilon 
+                     for j in range(len(U))] 
+    return optimal_rates
+
+def solve_for_all_fr(U, epsilon, budget) -> list[list[float]]:
+    p = []
+    for i, u in enumerate(U):
+        n = len(u)
+        p.append([1/n for _ in range(n-1)])
+        u.pop(i)
+    
+    result = []
+    for i, u in enumerate(U):
+        res = solve_for_fr(u, p[i], epsilon, budget)
+        res.insert(i, 0)
+        result.append(res)
+    return result
 
 
